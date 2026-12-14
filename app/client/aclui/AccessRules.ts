@@ -64,6 +64,7 @@ import { EmptyRecordView, InfoView, RecordView } from "app/common/RecordView";
 import { SchemaTypes } from "app/common/schema";
 import { MetaRowRecord } from "app/common/TableData";
 import { tokens } from "app/common/ThemePrefs";
+import { getGristConfig } from "app/common/urlUtils";
 
 import {
   BaseObservable,
@@ -276,7 +277,9 @@ export class AccessRules extends Disposable {
 
     try {
       const [, , aclResources] = await Promise.all([
-        rules.update(this.gristDoc.docData, { log: console, pullOutSchemaEdit: true }),
+        rules.update(this.gristDoc.docData, {
+          log: console, pullOutSchemaEdit: true, editorsCanEditStructure: editorsCanEditStructureByDefault(),
+        }),
         this._updateDocAccessData(),
         this.gristDoc.docComm.getAclResources(),
       ]);
@@ -1651,6 +1654,14 @@ class SpecialObsRuleSet extends ColumnObsRuleSet {
   }
 }
 
+/**
+ * Whether Editors may change the document structure when no access rule says otherwise. This is
+ * set on the server with GRIST_EDITORS_CAN_EDIT_STRUCTURE.
+ */
+function editorsCanEditStructureByDefault(): boolean {
+  return getGristConfig().editorsCanEditStructure ?? true;
+}
+
 function makeRulePart({ permissions, formula }: SpecialRuleBody): RulePart {
   const rulePart: RulePart = {
     aclFormula: formula,
@@ -1706,8 +1717,10 @@ class SpecialSchemaObsRuleSet extends SpecialObsRuleSet {
   }
 
   protected _buildDomWarning(): DomContents {
+    // The warning is about Editors being able to change the structure with no rule saying so,
+    // which can't happen when the server denies it by default.
     return dom.maybe(
-      use => use(this._body).every(rule => rule.isBuiltInOrEmpty(use)),
+      use => editorsCanEditStructureByDefault() && use(this._body).every(rule => rule.isBuiltInOrEmpty(use)),
       () => cssError(
         t("This option should be off unless you trust Editors as you would Owners on this document. "),
         dom("a", { style: "color: inherit; text-decoration: underline" },
@@ -1727,13 +1740,21 @@ class SpecialSchemaObsRuleSet extends SpecialObsRuleSet {
 
   protected _createIsCheckedObs(owner: IDisposableOwner, isNonStandard: Observable<boolean>): Observable<boolean> {
     return Computed.create(owner, this._body,
-      (use, body) => editorsCanEditStructure(body.map(rule => rule.summarize(use))))
+      (use, body) => editorsCanEditStructure(body.map(rule => rule.summarize(use)), editorsCanEditStructureByDefault()))
       .onWrite(val => this._allowEditors(val));
   }
 
   // The third "confirm" option is used by the "Dismiss" link in the warning.
+  // When the server's default already matches the requested state, only the built-in rules are
+  // kept, so that no rule gets saved; otherwise an explicit rule is added.
   private _allowEditors(value: boolean | "confirm") {
     const builtInRules = this._body.get().filter(r => r.isBuiltIn());
+    if (value === true && !editorsCanEditStructureByDefault()) {
+      value = "confirm";
+    } else if (value === false && !editorsCanEditStructureByDefault()) {
+      this._body.set(builtInRules);
+      return;
+    }
     if (value === "confirm") {
       const rulePart = makeRulePart(schemaEditRules.allowEditors);
       this._body.set([ObsRulePart.create(this._body, this, rulePart, true), ...builtInRules]);

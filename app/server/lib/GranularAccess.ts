@@ -51,6 +51,7 @@ import { DocAuthorizer, DummyAuthorizer } from "app/server/lib/DocAuthorizer";
 import { DocClients } from "app/server/lib/DocClients";
 import { OptDocSession } from "app/server/lib/DocSession";
 import { DocStorage, REMOVE_UNUSED_ATTACHMENTS_DELAY } from "app/server/lib/DocStorage";
+import { getEditorsCanEditStructure } from "app/server/lib/gristSettings";
 import log from "app/server/lib/log";
 import { IPermissionInfo, mergeMemoSets, MixedPermissionSetWithContext,
   PermissionInfo, PermissionSetWithContext } from "app/server/lib/PermissionInfo";
@@ -615,7 +616,10 @@ export class GranularAccess implements GranularAccessForBundle {
     if (!canEdit(await this.getNominalAccess(docSession))) {
       throw new ErrorWithCode("ACL_DENY", "Only owners or editors can modify documents");
     }
-    if (this._ruler.haveRules() || docSession.credential?.permissionMask()) {
+    // Check actions against the rules if the document has any, or if the built-in rules
+    // restrict Editors (see GRIST_EDITORS_CAN_EDIT_STRUCTURE).
+    if (this._ruler.haveRules() || !this._ruler.ruleCollection.editorsCanEditStructureByDefault() ||
+      docSession.credential?.permissionMask()) {
       await Promise.all(
         docActions.map((action, actionIdx) => {
           if (isDirect[actionIdx]) {
@@ -680,7 +684,9 @@ export class GranularAccess implements GranularAccessForBundle {
 
       // Use the post-actions data to process the rules collection, and throw error if that fails.
       const ruleCollection = new ACLRuleCollection();
-      await ruleCollection.update(tmpDocData, { log, compile: compilePredicateFormula });
+      await ruleCollection.update(tmpDocData, {
+        log, compile: compilePredicateFormula, editorsCanEditStructure: getEditorsCanEditStructure(),
+      });
       if (ruleCollection.ruleError) {
         throw new ApiError(ruleCollection.ruleError.message, 400);
       }
@@ -2960,6 +2966,7 @@ export class Ruler {
       log,
       compile: compilePredicateFormula,
       enrichRulesForImplementation: true,
+      editorsCanEditStructure: getEditorsCanEditStructure(),
     });
 
     // Also clear the per-docSession cache of rule evaluations.

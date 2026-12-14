@@ -1033,6 +1033,10 @@ export interface GristLoadConfig {
   // Whether to show the "Delete Account" button in the account page.
   canCloseAccount?: boolean;
 
+  // False if Editors can't change the document structure unless access rules allow it
+  // (GRIST_EDITORS_CAN_EDIT_STRUCTURE). Treated as true when missing.
+  editorsCanEditStructure?: boolean;
+
   experimentalPlugins?: boolean;
 
   // If backend has an email service for sending notifications.

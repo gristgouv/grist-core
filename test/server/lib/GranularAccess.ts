@@ -25,6 +25,7 @@ import { Deps as DocClientsDeps } from "app/server/lib/DocClients";
 import { DocManager } from "app/server/lib/DocManager";
 import { DocSession, docSessionFromRequest, makeExceptionalDocSession } from "app/server/lib/DocSession";
 import { filterColValues, GranularAccess } from "app/server/lib/GranularAccess";
+import { getEditorsCanEditStructure } from "app/server/lib/gristSettings";
 import { globalUploadSet } from "app/server/lib/uploads";
 import { TestServer } from "test/gen-server/apiUtils";
 import { createDocTools } from "test/server/docTools";
@@ -666,6 +667,46 @@ describe("GranularAccess", function() {
       ["UpdateRecord", "Table1", 1, { gristHelper_Transform: "1234" }],
     ]);
   }
+
+  describe("with GRIST_EDITORS_CAN_EDIT_STRUCTURE=false", function() {
+    before(function() {
+      process.env.GRIST_EDITORS_CAN_EDIT_STRUCTURE = "false";
+      getEditorsCanEditStructure.cache.clear?.();
+    });
+
+    after(function() {
+      delete process.env.GRIST_EDITORS_CAN_EDIT_STRUCTURE;
+      getEditorsCanEditStructure.cache.clear?.();
+    });
+
+    it("stops editors, but not owners, from changing structure", async function() {
+      await freshDoc();
+
+      // Editors can still change data, in a document without any rules.
+      await assert.isFulfilled(editor.applyUserActions(docId, [["AddRecord", "Table1", null, { A: 1 }]]));
+
+      // But not tables, columns or formulas.
+      await assert.isRejected(editor.applyUserActions(docId, [["AddColumn", "Table1", "D", {}]]),
+        /Blocked by (full|table) structure access rules/);
+      await assert.isRejected(editor.applyUserActions(docId, [["AddTable", "Table2", [{ id: "X" }]]]),
+        /Blocked by (full|table) structure access rules/);
+      await assert.isRejected(editor.applyUserActions(docId, [
+        ["ModifyColumn", "Table1", "B", { isFormula: true, formula: "$A + 1" }],
+      ]), /Blocked by (full|table) structure access rules/);
+
+      // Owners can.
+      await assert.isFulfilled(owner.applyUserActions(docId, [["AddColumn", "Table1", "D", {}]]));
+
+      // A rule in the document can let editors in again.
+      await owner.applyUserActions(docId, [
+        ["AddRecord", "_grist_ACLResources", -1, { tableId: "*", colIds: "*" }],
+        ["AddRecord", "_grist_ACLRules", null, {
+          resource: -1, aclFormula: "user.Access == EDITOR", permissionsText: "+S",
+        }],
+      ]);
+      await assert.isFulfilled(editor.applyUserActions(docId, [["AddColumn", "Table1", "E", {}]]));
+    });
+  });
 
   it("persist data when action is rejected", async () => {
     await freshDoc();

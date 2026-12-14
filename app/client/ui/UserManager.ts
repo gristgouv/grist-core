@@ -642,7 +642,10 @@ granted to individual documents or workspaces, rather than the full team site.`)
       return;
     }
     const rules = new ACLRuleCollection();
-    await rules.update(gristDoc.docData, { log: console, pullOutSchemaEdit: true });
+    await rules.update(gristDoc.docData, {
+      log: console, pullOutSchemaEdit: true,
+      editorsCanEditStructure: getGristConfig().editorsCanEditStructure ?? true,
+    });
     if (!this.isDisposed()) { this._editorsBypassRules.set(editorsBypassRules(getAclFacts(rules))); }
   }
 

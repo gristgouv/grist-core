@@ -44,6 +44,30 @@ const DEFAULT_RULE_SET: RuleSet = {
   }],
 };
 
+// Built-in rule part prepended to the default RuleSet when the server is configured so that
+// Editors can't change the document structure by default (GRIST_EDITORS_CAN_EDIT_STRUCTURE=false).
+// Rules saved in the document come before it, so a document can still let Editors in.
+const DENY_EDITORS_SCHEMA_EDIT_PART: RulePart = {
+  aclFormula: "user.Access in [EDITOR]",
+  matchFunc: input => ["editors"].includes(String(input.user!.Access)),
+  permissions: parsePermissions("-S"),
+  permissionsText: "-S",
+};
+
+// Built-in parts of the "*SPECIAL:SchemaEdit" RuleSet when Editors can't change the structure by
+// default. Only the Access Rules page sees this RuleSet; see pullOutSchemaEdit.
+const OWNERS_ONLY_SCHEMA_EDIT_BODY: RulePart[] = [{
+  aclFormula: "user.Access in [OWNER]",
+  matchFunc: input => ["owners"].includes(String(input.user!.Access)),
+  permissions: parsePermissions("+S"),
+  permissionsText: "+S",
+}, {
+  aclFormula: "",
+  matchFunc: defaultMatchFunc,
+  permissions: parsePermissions("-S"),
+  permissionsText: "-S",
+}];
+
 // Check if the given resource is the special "SchemaEdit" resource, which only exists as a
 // frontend representation.
 export function isSchemaEditResource(resource: { tableId: string, colIds: string }): boolean {
@@ -211,12 +235,17 @@ export interface RulePartSummary {
 /**
  * Whether editors can change tables, columns and formulas, judging by the parts of the
  * SchemaEdit special rule. This is the state of the structure checkbox on the Access Rules page.
+ *
+ * When the document has no rule of its own about it, the answer is the server's default, given
+ * by `byDefault` (see GRIST_EDITORS_CAN_EDIT_STRUCTURE). Otherwise, editors can only if every
+ * rule is the explicit SCHEMA_EDIT_ALLOW_EDITORS one.
  */
-export function editorsCanEditStructure(schemaEditParts: RulePartSummary[]): boolean {
-  return schemaEditParts.every(part => part.builtIn ||
-    (!part.aclFormula && !part.permissionsText) ||
-    (part.aclFormula === SCHEMA_EDIT_ALLOW_EDITORS.formula &&
-      part.permissionsText === SCHEMA_EDIT_ALLOW_EDITORS.permissions));
+export function editorsCanEditStructure(schemaEditParts: RulePartSummary[], byDefault: boolean = true): boolean {
+  const docParts = schemaEditParts.filter(part => !part.builtIn && (part.aclFormula || part.permissionsText));
+  if (docParts.length === 0) { return byDefault; }
+  return docParts.every(part =>
+    part.aclFormula === SCHEMA_EDIT_ALLOW_EDITORS.formula &&
+    part.permissionsText === SCHEMA_EDIT_ALLOW_EDITORS.permissions);
 }
 
 /**
@@ -251,7 +280,8 @@ export function getAclFacts(rules: ACLRuleCollection): AclFacts {
   ].filter(isNonNullish);
   return {
     hasDenyingDataRules: rulesDenyData(dataRuleSets.flatMap(ruleSet => ruleSet.body.map(summarize))),
-    hasSchemaEditRestriction: !editorsCanEditStructure(schemaEditParts.map(summarize)),
+    hasSchemaEditRestriction: !editorsCanEditStructure(schemaEditParts.map(summarize),
+      rules.editorsCanEditStructureByDefault()),
   };
 }
 
@@ -287,9 +317,20 @@ export class ACLRuleCollection {
   // Maps name to the corresponding UserAttributeRule.
   private _userAttributeRules = new Map<string, UserAttributeRule>();
 
+  // Whether Editors may change the document structure when no rule in the document says
+  // otherwise. Set from ReadAclOptions on each update().
+  private _editorsCanEditStructureByDefault = true;
+
   // Whether there are ANY user-defined rules.
   public haveRules(): boolean {
     return this._haveRules;
+  }
+
+  // Whether Editors may change the document structure when no rule in the document says
+  // otherwise. When false, the built-in rules deny them the schemaEdit permission, so rules
+  // must be checked even for a document that has none of its own.
+  public editorsCanEditStructureByDefault(): boolean {
+    return this._editorsCanEditStructureByDefault;
   }
 
   // Return the RuleSet for "tableId:colId", or undefined if there isn't one for this column.
@@ -359,10 +400,20 @@ export class ACLRuleCollection {
     const tableColMap = new Map<string, RuleSet>();
     const tableRuleSets = new Map<string, RuleSet>();
     const tableIds = new Set<string>();
-    let defaultRuleSet: RuleSet = DEFAULT_RULE_SET;
+
+    // Built-in rules, adjusted when Editors can't change the structure by default. With
+    // pullOutSchemaEdit, the restriction is shown in the SchemaEdit special rule instead of the
+    // default rules; that's for display only, the server doesn't use pullOutSchemaEdit.
+    const editorsCanEditStructure = options.editorsCanEditStructure ?? true;
+    const defaultBody = (editorsCanEditStructure || options.pullOutSchemaEdit) ? DEFAULT_RULE_SET.body :
+      [DENY_EDITORS_SCHEMA_EDIT_PART, ...DEFAULT_RULE_SET.body];
+    let defaultRuleSet: RuleSet = { ...DEFAULT_RULE_SET, body: defaultBody };
 
     // Collect special rules, combining them with corresponding defaults.
     const specialRuleSets = new Map<string, RuleSet>(Object.entries(SPECIAL_RULE_SETS));
+    if (!editorsCanEditStructure) {
+      specialRuleSets.set("SchemaEdit", { ...SPECIAL_RULE_SETS.SchemaEdit, body: OWNERS_ONLY_SCHEMA_EDIT_BODY });
+    }
     for (const ruleSet of ruleSets) {
       if (ruleSet.tableId === SPECIAL_RULES_TABLE_ID) {
         const specialType = String(ruleSet.colIds);
@@ -410,7 +461,7 @@ export class ACLRuleCollection {
 
           defaultRuleSet = {
             ...ruleSet,
-            body: [...body, ...DEFAULT_RULE_SET.body],
+            body: [...body, ...defaultBody],
           };
         } else {
           // tableId of '*' cannot list particular columns.
@@ -441,6 +492,7 @@ export class ACLRuleCollection {
     this._tableIds = [...tableIds];
     this._userAttributeRules = userAttributeMap;
     this._specialRuleSets = specialRuleSets;
+    this._editorsCanEditStructureByDefault = editorsCanEditStructure;
   }
 
   /**
@@ -694,6 +746,12 @@ export interface ReadAclOptions {
   // schemaEdit as a separate checkbox, and saves such rules back to the '*:*' resource.
   // getAclFacts relies on it too.
   pullOutSchemaEdit?: boolean;
+
+  // If false, the built-in rules deny Editors the schemaEdit permission (adding, removing or
+  // changing tables, columns and formulas), unless a rule in the document allows it. Defaults
+  // to true. The server sets it from GRIST_EDITORS_CAN_EDIT_STRUCTURE, and passes it to the
+  // client as GristLoadConfig.editorsCanEditStructure.
+  editorsCanEditStructure?: boolean;
 
   // If true, replace rules with the emergency rule set.
   emergency?: boolean;

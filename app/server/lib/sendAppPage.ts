@@ -26,7 +26,7 @@ import { RequestWithOrg } from "app/server/lib/extractOrg";
 import { GristServer } from "app/server/lib/GristServer";
 import {
   getAnonPlaygroundEnabled, getCanAnyoneCreateOrgs,
-  getEditionSource,
+  getEditionSource, getEditorsCanEditStructure,
   getOnboardingTutorialDocId, getPersonalOrgsEnabled,
   getTemplateOrg,
   getUserPresenceMaxUsers,
@@ -160,6 +160,7 @@ export function makeGristConfig(options: MakeGristConfigOptions): GristLoadConfi
     templateOrg: getTemplateOrg(),
     onboardingTutorialDocId: getOnboardingTutorialDocId(),
     canCloseAccount: isAffirmative(process.env.GRIST_ACCOUNT_CLOSE),
+    editorsCanEditStructure: getEditorsCanEditStructure(),
     experimentalPlugins: isAffirmative(process.env.GRIST_EXPERIMENTAL_PLUGINS),
     notifierEnabled: server?.hasNotifier(),
     // Match GristJobs: a test Redis counts as a working queue backend.

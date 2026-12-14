@@ -144,7 +144,7 @@ import { createAttachmentsIndex, DocStorage, REMOVE_UNUSED_ATTACHMENTS_DELAY } f
 import { expandQuery, getFormulaErrorForExpandQuery } from "app/server/lib/ExpandedQuery";
 import { GranularAccess, GranularAccessForBundle } from "app/server/lib/GranularAccess";
 import { GristServer } from "app/server/lib/GristServer";
-import { getAnonPlaygroundEnabled } from "app/server/lib/gristSettings";
+import { getAnonPlaygroundEnabled, getEditorsCanEditStructure } from "app/server/lib/gristSettings";
 import {
   AssistanceFormulaEvaluationResult,
   AssistanceSchemaPromptV1Context,
@@ -2863,7 +2863,9 @@ export class ActiveDoc extends EventEmitter {
   private async _updateAclFacts() {
     if (this.isFork || this._isSnapshot) { return; }
     const rules = new ACLRuleCollection();
-    await rules.update(this.docData!, { log, pullOutSchemaEdit: true });
+    await rules.update(this.docData!, {
+      log, pullOutSchemaEdit: true, editorsCanEditStructure: getEditorsCanEditStructure(),
+    });
     const acl = getAclFacts(rules);
     if (isEqual(this._docUsage?.acl, acl)) { return; }
     this._docUsage = { ...this._docUsage, acl };

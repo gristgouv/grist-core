@@ -142,6 +142,21 @@ export const getOnboardingTutorialDocId = memoize(() =>
 );
 
 /**
+ * Returns the value of `GRIST_EDITORS_CAN_EDIT_STRUCTURE` from {@link appSettings}. When false,
+ * Editors can't add, remove or change tables, columns and formulas, unless a document's access
+ * rules allow them. Defaults to true.
+ *
+ * NOTE: This value is memoized for the life of the server process; changes to the DB
+ * are not reflected until server restart.
+ */
+export const getEditorsCanEditStructure = memoize(() =>
+  appSettings.section("access").flag("editorsCanEditStructure").requireBool({
+    envVar: "GRIST_EDITORS_CAN_EDIT_STRUCTURE",
+    defaultValue: true,
+  }),
+);
+
+/**
  * Returns the value of `GRIST_ORG_CREATION_ANYONE` from {@link appSettings}.
  *
  * NOTE: This value is memoized for the life of the server process; changes to the DB

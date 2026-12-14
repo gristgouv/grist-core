@@ -4,8 +4,11 @@ import { DocData } from "app/common/DocData";
 import { editorsBypassRules } from "app/common/DocUsage";
 import { isMetadataTable } from "app/common/isHiddenTable";
 import { compilePredicateFormula } from "app/common/PredicateFormula";
+import { Role } from "app/common/roles";
+import { User } from "app/common/User";
 import { ActiveDoc } from "app/server/lib/ActiveDoc";
 import { makeExceptionalDocSession } from "app/server/lib/DocSession";
+import { PermissionInfo } from "app/server/lib/PermissionInfo";
 import { createDocTools } from "test/server/docTools";
 
 import { assert } from "chai";
@@ -293,6 +296,67 @@ describe("ACLRuleCollection", function() {
       assert.isFalse(await bypassFor([
         defaultRule(202, rule("user.Email == 'x@example.com'", "-DS")),
       ]));
+    });
+  });
+
+  describe("editorsCanEditStructure option", function() {
+    const rule = (aclFormula: string, permissionsText: string) =>
+      ({ aclFormula, aclFormulaParsed: TRUE_PARSED.aclFormulaParsed, permissionsText });
+
+    // Editors are allowed +S by an explicit rule, the one the structure checkbox saves.
+    const allowEditorsRule = (): DocAction[] => [
+      ["AddRecord", "_grist_ACLRules", 301, {
+        resource: defaultResourceId(), rulePos: 301,
+        aclFormula: "user.Access == EDITOR",
+        aclFormulaParsed: '["Eq", ["Attr", ["Name", "user"], "Access"], ["Const", "editors"]]',
+        permissionsText: "+S",
+      }],
+    ];
+
+    async function schemaEditFor(access: Role, actions: DocAction[], editorsCanEditStructure?: boolean) {
+      const { rules } = await rulesAfter(actions, { compile: compilePredicateFormula, editorsCanEditStructure });
+      assert.isUndefined(rules.ruleError);
+      const permInfo = new PermissionInfo(rules, { user: new User({ Access: access }) });
+      const perms = permInfo.getFullAccess().perms;
+      return { schemaEdit: perms.schemaEdit, update: perms.update };
+    }
+
+    it("lets editors edit structure by default", async function() {
+      assert.deepEqual(await schemaEditFor("editors", []), { schemaEdit: "allow", update: "allow" });
+      assert.deepEqual(await schemaEditFor("editors", [], true), { schemaEdit: "allow", update: "allow" });
+    });
+
+    it("denies editors, but not owners, when false", async function() {
+      assert.deepEqual(await schemaEditFor("editors", [], false), { schemaEdit: "deny", update: "allow" });
+      assert.deepEqual(await schemaEditFor("owners", [], false), { schemaEdit: "allow", update: "allow" });
+      assert.deepEqual(await schemaEditFor("viewers", [], false), { schemaEdit: "deny", update: "deny" });
+    });
+
+    it("lets a rule in the document allow editors again", async function() {
+      assert.deepEqual(await schemaEditFor("editors", allowEditorsRule(), false),
+        { schemaEdit: "allow", update: "allow" });
+    });
+
+    it("keeps applying to documents with other rules", async function() {
+      const actions = rulesFor({ tableId: "Orders", colIds: "*" }, rule("user.Access == VIEWER", "-R"));
+      assert.deepEqual(await schemaEditFor("editors", actions, false), { schemaEdit: "deny", update: "allow" });
+    });
+
+    it("is reported by the collection", async function() {
+      assert.isTrue((await rulesAfter([], {})).rules.editorsCanEditStructureByDefault());
+      assert.isFalse((await rulesAfter([], { editorsCanEditStructure: false })).rules
+        .editorsCanEditStructureByDefault());
+    });
+
+    it("counts as a structure restriction for editorsBypassRules", async function() {
+      const limitEditors = () => rulesFor({ tableId: "Orders", colIds: "*" }, rule("user.Access == EDITOR", "-R"));
+      const bypassFor = async (actions: DocAction[]) => {
+        const { rules } = await rulesAfter(actions, { pullOutSchemaEdit: true, editorsCanEditStructure: false });
+        assert.isUndefined(rules.ruleError);
+        return editorsBypassRules(getAclFacts(rules));
+      };
+      assert.isFalse(await bypassFor(limitEditors()));
+      assert.isTrue(await bypassFor([...limitEditors(), ...allowEditorsRule()]));
     });
   });
 });
